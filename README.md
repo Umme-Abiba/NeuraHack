@@ -9,6 +9,8 @@ An intelligent, human-in-the-loop **Non-Revenue Water (NRW) & Leak Prioritizatio
 
 ## 1. System Architecture (`ingest → roles → fusion → app → monitoring`)
 
+![Architecture Diagram](./docs/architecture_diagram.png)
+
 ```mermaid
 flowchart LR
     subgraph DataPack["Data_Pack & Scenario Streams"]
@@ -129,6 +131,8 @@ python3 -m venv .venv
 
 ## 5. Judge Deliverables & Documentation Index
 
+- **[`docs/architecture_diagram.png`](./docs/architecture_diagram.png) & [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)** — High-resolution Architecture Diagram (`PNG` + `SVG` + Mermaid walkthrough)
+- **[`synthetic_data/`](./synthetic_data/)** — Exported 28-day synthetic baseline CSVs (`dma_metrics_28d_synthetic_only.csv`, `dma_metrics_combined_baseline.csv`) and extended 8-DMA GeoJSON boundaries
 - **[`PLAN.md`](./PLAN.md)** — Architecture & rubric design blueprint
 - **[`docs/DATA_NOTE.md`](./docs/DATA_NOTE.md)** — 28-day synthetic baseline method (`is_synthetic=True`), `ground_truth_tag` quarantine, `invalid_ingest.csv` rejection log, false-positive catalog, and limitations
 - **[`docs/RESPONSIBLE_DESIGN.md`](./docs/RESPONSIBLE_DESIGN.md)** — Human-in-the-loop ownership boundaries, zero theft-verdict policy, zero auto-shutoff policy, PII scrubbing, and stale/offline confidence caps

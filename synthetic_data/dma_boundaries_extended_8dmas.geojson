@@ -1,0 +1,413 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "dma_id": "DMA-BRD-005",
+        "name": "Johnson Road",
+        "zone_code": "BRD",
+        "population_est": 29000,
+        "pipe_km_est": 11.0,
+        "is_synthetic_geometry": true,
+        "geometry_source": "synthetic_centroid_octagon_scaled_by_pipe_km"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              90.4134,
+              23.724
+            ],
+            [
+              90.412756,
+              23.725431
+            ],
+            [
+              90.4112,
+              23.726024
+            ],
+            [
+              90.409644,
+              23.725431
+            ],
+            [
+              90.409,
+              23.724
+            ],
+            [
+              90.409644,
+              23.722569
+            ],
+            [
+              90.4112,
+              23.721976
+            ],
+            [
+              90.412756,
+              23.722569
+            ],
+            [
+              90.4134,
+              23.724
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "dma_id": "DMA-DHN-003",
+        "name": "Dhanmondi Rd 27 West",
+        "zone_code": "DHN",
+        "population_est": 31000,
+        "pipe_km_est": 12.4,
+        "is_synthetic_geometry": true,
+        "geometry_source": "synthetic_centroid_octagon_scaled_by_pipe_km"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              90.384632,
+              23.7461
+            ],
+            [
+              90.383978,
+              23.747552
+            ],
+            [
+              90.3824,
+              23.748153
+            ],
+            [
+              90.380822,
+              23.747552
+            ],
+            [
+              90.380168,
+              23.7461
+            ],
+            [
+              90.380822,
+              23.744648
+            ],
+            [
+              90.3824,
+              23.744047
+            ],
+            [
+              90.383978,
+              23.744648
+            ],
+            [
+              90.384632,
+              23.7461
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "dma_id": "DMA-GUL-014",
+        "name": "Mohammadpur Beribadh",
+        "zone_code": "GUL",
+        "population_est": 42000,
+        "pipe_km_est": 18.2,
+        "is_synthetic_geometry": false,
+        "geometry_source": "Data_Pack/samples/dma_boundaries.geojson"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              90.366,
+              23.754
+            ],
+            [
+              90.371,
+              23.754
+            ],
+            [
+              90.371,
+              23.759
+            ],
+            [
+              90.366,
+              23.759
+            ],
+            [
+              90.366,
+              23.754
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "dma_id": "DMA-JTR-002",
+        "name": "Jatrabari Kadamtali",
+        "zone_code": "JTR",
+        "population_est": 47000,
+        "pipe_km_est": 19.6,
+        "is_synthetic_geometry": true,
+        "geometry_source": "synthetic_centroid_octagon_scaled_by_pipe_km"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              90.446628,
+              23.7102
+            ],
+            [
+              90.445595,
+              23.712495
+            ],
+            [
+              90.4431,
+              23.713446
+            ],
+            [
+              90.440605,
+              23.712495
+            ],
+            [
+              90.439572,
+              23.7102
+            ],
+            [
+              90.440605,
+              23.707905
+            ],
+            [
+              90.4431,
+              23.706954
+            ],
+            [
+              90.445595,
+              23.707905
+            ],
+            [
+              90.446628,
+              23.7102
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "dma_id": "DMA-MDP-007",
+        "name": "Mirpur-10 Block A",
+        "zone_code": "MDP",
+        "population_est": 55000,
+        "pipe_km_est": 22.0,
+        "is_synthetic_geometry": false,
+        "geometry_source": "Data_Pack/samples/dma_boundaries.geojson"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              90.366,
+              23.805
+            ],
+            [
+              90.371,
+              23.805
+            ],
+            [
+              90.371,
+              23.81
+            ],
+            [
+              90.366,
+              23.81
+            ],
+            [
+              90.366,
+              23.805
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "dma_id": "DMA-MDP-019",
+        "name": "Mirpur-12 Pallabi",
+        "zone_code": "MDP",
+        "population_est": 61000,
+        "pipe_km_est": 24.5,
+        "is_synthetic_geometry": true,
+        "geometry_source": "synthetic_centroid_octagon_scaled_by_pipe_km"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              90.36111,
+              23.8221
+            ],
+            [
+              90.359818,
+              23.824969
+            ],
+            [
+              90.3567,
+              23.826157
+            ],
+            [
+              90.353582,
+              23.824969
+            ],
+            [
+              90.35229,
+              23.8221
+            ],
+            [
+              90.353582,
+              23.819231
+            ],
+            [
+              90.3567,
+              23.818043
+            ],
+            [
+              90.359818,
+              23.819231
+            ],
+            [
+              90.36111,
+              23.8221
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "dma_id": "DMA-MOT-012",
+        "name": "Motijheel Commercial",
+        "zone_code": "MOT",
+        "population_est": 12000,
+        "pipe_km_est": 8.3,
+        "is_synthetic_geometry": true,
+        "geometry_source": "synthetic_centroid_octagon_scaled_by_pipe_km"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              90.4197,
+              23.7308
+            ],
+            [
+              90.419056,
+              23.732231
+            ],
+            [
+              90.4175,
+              23.732824
+            ],
+            [
+              90.415944,
+              23.732231
+            ],
+            [
+              90.4153,
+              23.7308
+            ],
+            [
+              90.415944,
+              23.729369
+            ],
+            [
+              90.4175,
+              23.728776
+            ],
+            [
+              90.419056,
+              23.729369
+            ],
+            [
+              90.4197,
+              23.7308
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "dma_id": "DMA-UTT-011",
+        "name": "Uttara Sector 7",
+        "zone_code": "UTT",
+        "population_est": 38000,
+        "pipe_km_est": 15.1,
+        "is_synthetic_geometry": true,
+        "geometry_source": "synthetic_centroid_octagon_scaled_by_pipe_km"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              90.401218,
+              23.8748
+            ],
+            [
+              90.400422,
+              23.876568
+            ],
+            [
+              90.3985,
+              23.877301
+            ],
+            [
+              90.396578,
+              23.876568
+            ],
+            [
+              90.395782,
+              23.8748
+            ],
+            [
+              90.396578,
+              23.873032
+            ],
+            [
+              90.3985,
+              23.872299
+            ],
+            [
+              90.400422,
+              23.873032
+            ],
+            [
+              90.401218,
+              23.8748
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}
