@@ -1021,7 +1021,15 @@ class DataPackLoader:
             )
 
         if save_snapshot and str(self.db_path or "") != ":memory:":
-            save_baseline_snapshot(self.db_path)
+            from backend.database import DEFAULT_DB_PATH, DEFAULT_SNAPSHOT_PATH, resolve_db_path
+
+            resolved_target = resolve_db_path(self.db_path)
+            snap_target = (
+                DEFAULT_SNAPSHOT_PATH
+                if resolved_target == DEFAULT_DB_PATH
+                else Path(f"{resolved_target}.snapshot")
+            )
+            save_baseline_snapshot(resolved_target, snap_target)
 
         return {
             "files": {k: v.to_dict() for k, v in results.items()},

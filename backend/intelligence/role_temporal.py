@@ -46,12 +46,15 @@ def _compute_cusum_positive(z_series: np.ndarray, slack: float = 0.5) -> float:
     return round(s_pos, 3)
 
 
+_ISO_MODEL_CACHE: dict[tuple[int, float, float, float], Any] = {}
+
+
 def _multivariate_anomaly_score(
     baseline_df: pd.DataFrame,
     latest_features: np.ndarray,
     scales: tuple[tuple[float, float], tuple[float, float], tuple[float, float]],
 ) -> float:
-    """Compute [0, 1] multivariate anomaly score using IsolationForest (if available) + radial z-norm."""
+    """Compute [0, 1] multivariate anomaly score using cached IsolationForest + radial z-norm."""
     (n_med, n_sc), (l_med, l_sc), (r_med, r_sc) = scales
     z_vec = np.array(
         [
@@ -67,18 +70,22 @@ def _multivariate_anomaly_score(
     radial_score = float(1.0 - np.exp(-0.28 * radial_norm))
 
     if _SklearnIsolationForest is not None and len(baseline_df) >= 14:
-        hist_ratios = baseline_df["night_flow_kl_h"].to_numpy() / np.maximum(
-            1.0, baseline_df["inflow_kl"].to_numpy() / 24.0
-        )
-        X_train = np.column_stack(
-            [
-                baseline_df["night_flow_kl_h"].to_numpy(),
-                baseline_df["apparent_loss_kl"].to_numpy(),
-                hist_ratios,
-            ]
-        )
-        iso = _SklearnIsolationForest(n_estimators=50, contamination=0.08, random_state=2026)
-        iso.fit(X_train)
+        cache_key = (len(baseline_df), round(n_med, 3), round(l_med, 3), round(r_med, 4))
+        iso = _ISO_MODEL_CACHE.get(cache_key)
+        if iso is None:
+            hist_ratios = baseline_df["night_flow_kl_h"].to_numpy() / np.maximum(
+                1.0, baseline_df["inflow_kl"].to_numpy() / 24.0
+            )
+            X_train = np.column_stack(
+                [
+                    baseline_df["night_flow_kl_h"].to_numpy(),
+                    baseline_df["apparent_loss_kl"].to_numpy(),
+                    hist_ratios,
+                ]
+            )
+            iso = _SklearnIsolationForest(n_estimators=50, contamination=0.08, random_state=2026)
+            iso.fit(X_train)
+            _ISO_MODEL_CACHE[cache_key] = iso
         raw_df_score = float(-iso.decision_function(latest_features.reshape(1, -1))[0])
         iso_prob = clamp01(0.5 + raw_df_score * 1.8)
         return clamp01(0.65 * radial_score + 0.35 * iso_prob)

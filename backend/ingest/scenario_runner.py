@@ -52,7 +52,15 @@ class ScenarioRunner:
 
     def reset_to_baseline(self, snapshot_path: str | Path | None = None) -> dict[str, Any]:
         """Restore clean baseline from snapshot if present, else re-seed from Data_Pack/samples/."""
-        snap = Path(snapshot_path) if snapshot_path else DEFAULT_SNAPSHOT_PATH
+        from backend.database import DEFAULT_DB_PATH, resolve_db_path
+
+        resolved_target = resolve_db_path(self.db_path)
+        default_snap = (
+            DEFAULT_SNAPSHOT_PATH
+            if resolved_target == DEFAULT_DB_PATH
+            else Path(f"{resolved_target}.snapshot")
+        )
+        snap = Path(snapshot_path) if snapshot_path else default_snap
         if snap.exists() and str(self.db_path or "") != ":memory:":
             restore_baseline_snapshot(self.db_path, snap)
             return {"status": "restored_from_snapshot", "snapshot_path": str(snap)}
