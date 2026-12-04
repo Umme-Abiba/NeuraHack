@@ -1,30 +1,75 @@
-"""NeuraHack 2026 — Water Loss & Leak Prioritization Command Center (Streamlit UI).
+"""NeuraHack 2026 — Water Loss & Leak Prioritization Command Center (Clean Light UI).
 
-Architectural invariant:
+Architectural invariants:
 - Strictly communicates with the FastAPI backend via `API_BASE_URL` (default `http://localhost:8000`).
-- Never imports `sqlite3` or accesses the database directly.
+- Zero direct `sqlite3` imports or database file access in the UI.
+- Exposes all scenarios (Baseline, A, B, C, B+C, D, E, and Invalid Ingest) in a calm, clutter-free light theme.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import os
+import sys
+from pathlib import Path
 from typing import Any
 
-import folium
 import pandas as pd
-import plotly.graph_objects as go
 import requests
 import streamlit as st
-from plotly.subplots import make_subplots
 from streamlit_folium import st_folium
+
+FRONTEND_DIR = Path(__file__).resolve().parent
+if str(FRONTEND_DIR) not in sys.path:
+    sys.path.insert(0, str(FRONTEND_DIR))
+
+from ui_theme import (  # noqa: E402
+    build_light_28d_chart,
+    build_light_folium_map,
+    build_light_role_bar_chart,
+    inject_light_theme_css,
+    render_clean_header_html,
+    render_kpi_card_html,
+)
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000").rstrip("/")
 
-ROLE_DISPLAY_TO_CODE = {
+ROLE_PROFILES: dict[str, str] = {
     "Control Room Coordinator": "coordinator",
     "Crew / Leak Detection Lead": "crew_lead",
     "NRW Analyst": "nrw_analyst",
+}
+
+SCENARIO_CATALOG: dict[str, dict[str, str]] = {
+    "baseline": {
+        "label": "Baseline — Clean 28d + Starter Pack",
+        "desc": "Default 8-DMA network state with 28-day synthetic history.",
+    },
+    "A": {
+        "label": "Scenario A — Billing Cycle Spike",
+        "desc": "DMA-JTR-002 consumption jumps with flat night flow (negative apparent loss artifact).",
+    },
+    "B": {
+        "label": "Scenario B — Citizen Report Flood (Demo)",
+        "desc": "10 burst complaints on DMA-DHN-003 while SCADA stays flat -> verification-first.",
+    },
+    "C": {
+        "label": "Scenario C — Stale / Offline Feeds (Demo)",
+        "desc": "DMA-GUL-014 stale & DMA-MDP-007 offline -> per-DMA degraded mode & low confidence.",
+    },
+    "B+C": {
+        "label": "Scenario B + C — Combined Tie-Breaker",
+        "desc": "Replays both Report Flood (B) and Stale/Offline Pressure Feeds (C) on same baseline.",
+    },
+    "D": {
+        "label": "Scenario D — Heat Demand + Real Leak",
+        "desc": "DMA-MDP-007 experiences daytime heat demand surge layered atop ongoing physical leak.",
+    },
+    "E": {
+        "label": "Scenario E — Work Order Closure & Recovery",
+        "desc": "Closes WO-8831 (preserving owner in audit) and normalizes DMA-GUL-014 metrics.",
+    },
 }
 
 st.set_page_config(
@@ -34,34 +79,15 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-st.markdown(
-    """
-    <style>
-    .block-container { padding-top: 1.2rem; padding-bottom: 1.5rem; }
-    .banner-ok {
-        background: #0f2e1f; border-left: 5px solid #22c55e; color: #dcfce7;
-        padding: 0.7rem 1rem; border-radius: 6px; margin-bottom: 0.8rem; font-weight: 500;
-    }
-    .banner-degraded {
-        background: #3b1c0a; border-left: 5px solid #f59e0b; color: #fef3c7;
-        padding: 0.7rem 1rem; border-radius: 6px; margin-bottom: 0.8rem; font-weight: 600;
-    }
-    .bangla-box {
-        background: #102438; border: 1px solid #38bdf8; border-radius: 8px;
-        padding: 0.9rem 1rem; color: #e0f2fe; font-size: 1.02rem; line-height: 1.65;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+st.markdown(inject_light_theme_css(), unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------------------
-# FastAPI HTTP Client Helpers (Strict REST Separation)
+# FastAPI HTTP Client
 # ---------------------------------------------------------------------------
 
 
-def _api_request(
+def api_call(
     method: str,
     path: str,
     *,
@@ -83,449 +109,429 @@ def _api_request(
                 detail = resp.json().get("detail", resp.text)
             except Exception:
                 detail = resp.text
-            return None, f"HTTP {resp.status_code} from {path}: {detail}"
+            return None, f"HTTP {resp.status_code} ({path}): {detail}"
         return (resp.text if expect_text else resp.json()), None
     except requests.RequestException as exc:
-        return None, f"Backend unreachable at {API_BASE_URL}: {exc}"
+        return None, f"Cannot connect to FastAPI at {API_BASE_URL}: {exc}"
 
 
-def build_network_folium_map(map_payload: dict[str, Any]) -> folium.Map:
-    """Render DMA polygons (official + approximate), critical sites, and report clusters."""
-    m = folium.Map(location=[23.775, 90.390], zoom_start=12, tiles="OpenStreetMap")
-
-    def _priority_color(score: float | None, degraded: bool) -> str:
-        if score is None:
-            return "#64748b"
-        if score >= 70:
-            return "#dc2626" if not degraded else "#d97706"
-        if score >= 40:
-            return "#ea580c"
-        if score >= 20:
-            return "#ca8a04"
-        return "#16a34a"
-
-    geojson_data = map_payload.get("dma_geojson") or {"type": "FeatureCollection", "features": []}
-    for feat in geojson_data.get("features", []):
-        props = feat.get("properties") or {}
-        score = props.get("priority_score")
-        degraded = bool(props.get("degraded_mode"))
-        has_official = bool(props.get("has_official_polygon"))
-        color = _priority_color(score, degraded)
-
-        popup_html = (
-            f"<b>#{props.get('rank')} {props.get('dma_id')} — {props.get('name')}</b><br>"
-            f"Score: <b>{score}</b> | Confidence: <b>{str(props.get('confidence_level', '')).upper()}</b><br>"
-            f"Pattern: {props.get('pattern_label')}<br>"
-            f"Feed Status: <b>{props.get('feed_status', 'live')}</b>"
-            f"{' (DEGRADED)' if degraded else ''}<br>"
-            f"Boundary: {'Official Data_Pack GeoJSON' if has_official else 'Approximate Centroid Zone'}"
+def trigger_scenario(code: str, *, reset_first: bool = True) -> None:
+    if code == "baseline":
+        _, err = api_call("POST", "/api/v1/scenarios/reset")
+    else:
+        _, err = api_call(
+            "POST",
+            f"/api/v1/scenarios/{code}/replay",
+            params={"reset_first": reset_first},
         )
-
-        style = {
-            "fillColor": color,
-            "color": "#f59e0b" if degraded else color,
-            "weight": 3 if has_official else 2,
-            "fillOpacity": 0.36 if has_official else 0.22,
-            "dashArray": "6, 6" if (degraded or not has_official) else None,
-        }
-        folium.GeoJson(
-            feat,
-            style_function=lambda _x, s=style: s,
-            tooltip=f"#{props.get('rank')} {props.get('dma_id')} ({score} | {props.get('feed_status')})",
-            popup=folium.Popup(popup_html, max_width=320),
-        ).add_to(m)
-
-    # Critical infrastructure markers
-    site_colors = {"hospital": "red", "clinic": "orange", "school": "blue", "other": "gray"}
-    for site in map_payload.get("critical_sites", []):
-        s_type = str(site.get("site_type", "other"))
-        folium.Marker(
-            location=[float(site["lat"]), float(site["lon"])],
-            tooltip=f"Critical Site: {site['name']} ({s_type})",
-            popup=f"<b>{site['name']}</b><br>Type: {s_type}<br>DMA: {site['dma_id']}",
-            icon=folium.Icon(color=site_colors.get(s_type, "gray"), icon="plus-sign"),
-        ).add_to(m)
-
-    # Citizen report clusters
-    for cl in map_payload.get("report_clusters", []):
-        raw_n = int(cl.get("raw_report_count", 0))
-        uniq_n = int(cl.get("unique_cluster_count", 0))
-        folium.CircleMarker(
-            location=[float(cl["lat"]), float(cl["lon"])],
-            radius=min(18, 6 + raw_n * 1.1),
-            color="#7c3aed",
-            fill=True,
-            fill_color="#8b5cf6",
-            fill_opacity=0.65,
-            tooltip=f"{cl['dma_id']}: {raw_n} report(s) -> {uniq_n} cluster(s)",
-            popup=(
-                f"<b>Citizen Reports ({cl['dma_id']})</b><br>"
-                f"Raw reports: {raw_n}<br>"
-                f"Deduplicated clusters: {uniq_n}<br>"
-                f"Duplicates suppressed: {cl.get('duplicates_suppressed', 0)}"
-            ),
-        ).add_to(m)
-
-    return m
-
-
-def build_28d_timeseries_chart(ts_records: list[dict[str, Any]], dma_id: str) -> go.Figure:
-    """Plot 28-day labelled synthetic baseline (dashed) vs observed/overlay rows (solid)."""
-    df = pd.DataFrame(ts_records)
-    fig = make_subplots(
-        rows=2,
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.10,
-        subplot_titles=(
-            f"{dma_id} — Daily Inflow, Metered Consumption & Apparent Loss (kL/day)",
-            f"{dma_id} — Minimum Night Flow (kL/h)",
-        ),
-    )
-    if df.empty:
-        return fig
-
-    df["ts_dt"] = pd.to_datetime(df["ts"])
-    synth = df[df["is_synthetic"] == True]  # noqa: E712
-    obs = df[df["is_synthetic"] == False]  # noqa: E712
-
-    # Row 1: Volumetric balance
-    if not synth.empty:
-        fig.add_trace(
-            go.Scatter(
-                x=synth["ts_dt"],
-                y=synth["inflow_kl"],
-                name="Inflow (28d synthetic baseline)",
-                line=dict(color="#60a5fa", dash="dash", width=1.8),
-            ),
-            row=1,
-            col=1,
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=synth["ts_dt"],
-                y=synth["metered_consumption_kl"],
-                name="Metered Consumption (28d synthetic)",
-                line=dict(color="#34d399", dash="dash", width=1.8),
-            ),
-            row=1,
-            col=1,
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=synth["ts_dt"],
-                y=synth["apparent_loss_kl"],
-                name="Apparent Loss (28d synthetic)",
-                line=dict(color="#fbbf24", dash="dot", width=1.6),
-            ),
-            row=1,
-            col=1,
-        )
-
-    if not obs.empty:
-        fig.add_trace(
-            go.Scatter(
-                x=obs["ts_dt"],
-                y=obs["inflow_kl"],
-                name="Inflow (observed/overlay)",
-                mode="lines+markers",
-                line=dict(color="#2563eb", width=3),
-            ),
-            row=1,
-            col=1,
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=obs["ts_dt"],
-                y=obs["metered_consumption_kl"],
-                name="Metered Consumption (observed)",
-                mode="lines+markers",
-                line=dict(color="#059669", width=3),
-            ),
-            row=1,
-            col=1,
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=obs["ts_dt"],
-                y=obs["apparent_loss_kl"],
-                name="Apparent Loss (observed)",
-                mode="lines+markers",
-                line=dict(color="#dc2626", width=3),
-            ),
-            row=1,
-            col=1,
-        )
-
-    # Row 2: Night flow
-    if not synth.empty:
-        fig.add_trace(
-            go.Scatter(
-                x=synth["ts_dt"],
-                y=synth["night_flow_kl_h"],
-                name="Night Flow (28d synthetic)",
-                line=dict(color="#a78bfa", dash="dash", width=2),
-            ),
-            row=2,
-            col=1,
-        )
-    if not obs.empty:
-        fig.add_trace(
-            go.Scatter(
-                x=obs["ts_dt"],
-                y=obs["night_flow_kl_h"],
-                name="Night Flow (observed)",
-                mode="lines+markers",
-                line=dict(color="#7c3aed", width=3.2),
-            ),
-            row=2,
-            col=1,
-        )
-
-    fig.update_layout(
-        height=470,
-        margin=dict(l=20, r=20, t=40, b=20),
-        legend=dict(orientation="h", yanchor="bottom", y=1.04, xanchor="left", x=0),
-        hovermode="x unified",
-    )
-    return fig
+    if err:
+        st.error(err)
+    else:
+        st.rerun()
 
 
 # ---------------------------------------------------------------------------
-# Sidebar & Top Control Bar
+# Fetch Live Platform State
 # ---------------------------------------------------------------------------
 
-health_data, health_err = _api_request("GET", "/api/v1/health")
-priorities_data, prio_err = _api_request("GET", "/api/v1/priorities")
-cases_data, _ = _api_request("GET", "/api/v1/cases")
+health_data, health_err = api_call("GET", "/api/v1/health")
+priorities_data, prio_err = api_call("GET", "/api/v1/priorities")
+cases_data, _ = api_call("GET", "/api/v1/cases")
+
+# ---------------------------------------------------------------------------
+# Clean White Sidebar — Operator Controls & Full Scenario Switcher (A–E)
+# ---------------------------------------------------------------------------
 
 with st.sidebar:
-    st.title("💧 NRW Command")
-    st.caption("Water Loss & Leak Prioritization Platform")
+    st.markdown("### NRW Command Center")
+    st.caption("Decision-Support & Leak Prioritization")
 
-    operator_role_label = st.selectbox(
-        "Operator Role",
-        list(ROLE_DISPLAY_TO_CODE.keys()),
-        index=0,
-    )
-    operator_role_code = ROLE_DISPLAY_TO_CODE[operator_role_label]
+    operator_role_label = st.selectbox("Operator Role", list(ROLE_PROFILES.keys()), index=0)
+    operator_role_code = ROLE_PROFILES[operator_role_label]
     operator_name = st.text_input("Operator Name", value="Rahim Uddin")
 
     st.divider()
-    if health_data:
-        active_sc = health_data.get("active_scenario", "baseline")
-        st.markdown(f"**Active Scenario:** `{active_sc}`")
-        st.markdown(f"**Backend Status:** `{health_data.get('status', 'unknown').upper()}`")
-        st.markdown(f"**Policy Version:** `{health_data.get('versions', {}).get('policy', 'v1.0')}`")
-    else:
-        st.error(health_err or "FastAPI backend offline")
+    st.markdown("#### Demo Scenario Switcher")
 
-    if st.button("🔄 Refresh All Data", use_container_width=True):
+    cur_active = (
+        str(priorities_data.get("active_scenario", "baseline"))
+        if priorities_data
+        else "baseline"
+    )
+    scenario_keys = list(SCENARIO_CATALOG.keys())
+    default_sc_idx = scenario_keys.index(cur_active) if cur_active in scenario_keys else 0
+
+    chosen_sc = st.selectbox(
+        "Choose Scenario (Baseline & A–E)",
+        scenario_keys,
+        index=default_sc_idx,
+        format_func=lambda k: SCENARIO_CATALOG[k]["label"],
+    )
+    st.caption(SCENARIO_CATALOG[chosen_sc]["desc"])
+
+    if st.button("Load Selected Scenario", type="primary", width="stretch"):
+        trigger_scenario(chosen_sc, reset_first=True)
+
+    col_sb1, col_sb2 = st.columns(2)
+    if col_sb1.button("Reset Baseline", width="stretch"):
+        trigger_scenario("baseline")
+    if col_sb2.button("Refresh Data", width="stretch"):
         st.rerun()
 
+    if st.button("Test Invalid Ingest (6 Bad Rows)", width="stretch"):
+        inv_res, inv_err = api_call("POST", "/api/v1/ingest/test-invalid")
+        if inv_err:
+            st.error(inv_err)
+        else:
+            st.toast(
+                f"Rejected {inv_res['rejected_rows']}/{inv_res['total_rows']} invalid rows (logged)."
+            )
+            st.rerun()
+
+    st.divider()
+    st.caption(
+        "**Guardrails Active:** Human case ownership required • No theft claims • "
+        "No auto-shutoff • Low confidence on stale data."
+    )
     st.caption(f"API: `{API_BASE_URL}`")
 
-st.title("Water Loss & Leak Prioritization Command Center")
+# ---------------------------------------------------------------------------
+# Connection Check
+# ---------------------------------------------------------------------------
 
-if health_err or prio_err or not priorities_data or not health_data:
+if health_err or prio_err or not health_data or not priorities_data:
     st.error(
-        f"Unable to connect to FastAPI backend at `{API_BASE_URL}`.\n\n"
-        f"Error: `{health_err or prio_err}`\n\n"
-        "Start the backend with: `uvicorn backend.main:app --port 8000`"
+        f"**FastAPI Backend Offline (`{API_BASE_URL}`)**\n\n"
+        f"`{health_err or prio_err}`\n\n"
+        "Start the backend in a terminal:\n```bash\n.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000\n```"
     )
     st.stop()
 
-# Global Ingest Health Banner
-global_ingest = priorities_data.get("global_ingest_status", "ok")
+# ---------------------------------------------------------------------------
+# Calm Header & 4 Summary KPI Cards
+# ---------------------------------------------------------------------------
+
+active_scenario = str(priorities_data.get("active_scenario", "baseline"))
+eval_ts = str(priorities_data.get("eval_ts", "2025-12-01T18:00:00Z"))
+global_ingest = str(priorities_data.get("global_ingest_status", "ok"))
 degraded_cnt = int(priorities_data.get("degraded_dma_count", 0))
-res_state = priorities_data.get("resilience_state", {})
-disabled_roles = res_state.get("disabled_roles", [])
-
-if global_ingest != "ok" or degraded_cnt > 0 or disabled_roles or res_state.get("force_fallback_ranker"):
-    reasons = []
-    if global_ingest != "ok":
-        reasons.append(f"Global Ingest={global_ingest.upper()}")
-    if degraded_cnt > 0:
-        reasons.append(f"{degraded_cnt} DMA(s) in Stale/Offline Degraded Mode")
-    if disabled_roles:
-        reasons.append(f"Disabled Roles={', '.join(disabled_roles)}")
-    if res_state.get("force_fallback_ranker"):
-        reasons.append("Fallback Heuristic Ranker Active")
-    if res_state.get("served_from_snapshot"):
-        reasons.append("Serving Cached Read-Only Snapshot")
-    st.markdown(
-        f'<div class="banner-degraded">⚠️ DEGRADED — Stale/Offline Feeds or Fault Mode Detected: '
-        f'{" | ".join(reasons)} — Confidence Capped & Human Review Required (No Auto-Dispatch)</div>',
-        unsafe_allow_html=True,
-    )
-else:
-    st.markdown(
-        '<div class="banner-ok">✅ GLOBAL INGEST OK — All 4 Intelligence Roles & Telemetry Feeds Live '
-        '| Human-in-the-Loop Guardrails Active (No Auto-Shutoff / No Theft Verdicts)</div>',
-        unsafe_allow_html=True,
-    )
-
-# Top KPI Strip
-crew_avail = priorities_data.get("crew_availability", {})
-avail_crews = crew_avail.get("available", [])
-busy_crews = crew_avail.get("busy", [])
-avail_str = (
-    ", ".join(f"{c['crew_id']} ({c['max_jobs_per_shift']} slots)" for c in avail_crews)
-    if avail_crews
-    else "None available"
+res_state = priorities_data.get("resilience_state") or {}
+disabled_roles = res_state.get("disabled_roles") or []
+is_degraded = bool(
+    global_ingest != "ok"
+    or degraded_cnt > 0
+    or disabled_roles
+    or res_state.get("force_fallback_ranker")
+    or res_state.get("served_from_snapshot")
 )
 
-k1, k2, k3, k4 = st.columns(4)
-k1.metric("Active Scenario", priorities_data.get("active_scenario", "baseline").upper())
-k2.metric("Night Crew Capacity", avail_str, delta=f"{len(busy_crews)} busy", delta_color="off")
-k3.metric("Degraded DMAs", str(degraded_cnt), delta=f"Ingest: {global_ingest}")
-k4.metric("Active Cases", str((cases_data or {}).get("count", 0)), delta=f"Role: {operator_role_label}")
+st.markdown(
+    render_clean_header_html(
+        active_scenario=active_scenario,
+        eval_ts=eval_ts,
+        operator_name=operator_name,
+        operator_role_label=operator_role_label,
+        is_degraded=is_degraded,
+    ),
+    unsafe_allow_html=True,
+)
+
+if is_degraded:
+    notes = []
+    if global_ingest != "ok":
+        notes.append(f"Global Ingest: {global_ingest.upper()}")
+    if degraded_cnt > 0:
+        notes.append(f"{degraded_cnt} DMA(s) have stale/offline pressure feeds")
+    if disabled_roles:
+        notes.append(f"Disabled role(s): {', '.join(disabled_roles)}")
+    if res_state.get("force_fallback_ranker"):
+        notes.append("Fallback Heuristic Ranker active")
+    if res_state.get("served_from_snapshot"):
+        notes.append("Serving cached read-only snapshot")
+    st.markdown(
+        f'<div class="white-card-warn"><strong>Degraded Mode Notice:</strong> '
+        f'{" • ".join(notes)} — Confidence is capped and human review is required before dispatch.</div>',
+        unsafe_allow_html=True,
+    )
 
 queue_items: list[dict[str, Any]] = priorities_data.get("queue", [])
 dma_ids = [item["dma_id"] for item in queue_items]
+if "inspected_dma" not in st.session_state or st.session_state["inspected_dma"] not in dma_ids:
+    st.session_state["inspected_dma"] = dma_ids[0] if dma_ids else "DMA-GUL-014"
+
+top_dma = queue_items[0] if queue_items else None
+nrw_low = sum(float(q["nrw_loss_band_kl_day"][0]) for q in queue_items if q["priority_score"] >= 35)
+nrw_high = sum(float(q["nrw_loss_band_kl_day"][1]) for q in queue_items if q["priority_score"] >= 35)
+
+crew_avail = priorities_data.get("crew_availability") or {}
+avail_crews = crew_avail.get("available") or []
+busy_crews = crew_avail.get("busy") or []
+crew_txt = (
+    f"{avail_crews[0]['crew_id']} Free ({avail_crews[0]['max_jobs_per_shift']} slots)"
+    if avail_crews
+    else "0 Free"
+)
+
+cases_list: list[dict[str, Any]] = (cases_data or {}).get("cases") or []
+open_cases_cnt = sum(1 for c in cases_list if c.get("status") not in ("resolved", "closed"))
+
+k1, k2, k3, k4 = st.columns(4)
+k1.markdown(
+    render_kpi_card_html(
+        "Suspected NRW Exposure",
+        f"{nrw_low:.0f}–{nrw_high:.0f} kL/day",
+        f"Across {sum(1 for q in queue_items if q['priority_score'] >= 35)} high-risk DMA(s)",
+    ),
+    unsafe_allow_html=True,
+)
+k2.markdown(
+    render_kpi_card_html(
+        "Top Priority Zone",
+        top_dma["dma_id"] if top_dma else "-",
+        f"Score {top_dma['priority_score']:.1f}/100 • {top_dma['dma_name']}" if top_dma else "-",
+    ),
+    unsafe_allow_html=True,
+)
+k3.markdown(
+    render_kpi_card_html(
+        "Telemetry & Feed Health",
+        f"{len(queue_items) - degraded_cnt}/{len(queue_items)} Live",
+        f"{sum(1 for q in queue_items if q.get('review_required'))} DMA(s) flagged for review",
+    ),
+    unsafe_allow_html=True,
+)
+k4.markdown(
+    render_kpi_card_html(
+        "Shift Crew & Open Cases",
+        crew_txt,
+        f"{len(busy_crews)} crew busy • {open_cases_cnt} active case(s)",
+    ),
+    unsafe_allow_html=True,
+)
+
+st.write("")
 
 # ---------------------------------------------------------------------------
-# 4 Operator Tabs
+# 4 Spacious Tabs
 # ---------------------------------------------------------------------------
 
 tab1, tab2, tab3, tab4 = st.tabs(
     [
-        "🗺️ 1. Command Queue & Map",
-        "🔍 2. Evidence & Bilingual Alerts",
-        "📋 3. Case Workflow & Audit",
-        "🧪 4. Scenario Replay & Observability",
+        "1. Priority Queue & Map",
+        "2. DMA Evidence & Alerts",
+        "3. Case Workflow & Audit",
+        "4. All Scenarios & System Logs",
     ]
 )
 
 # ===========================================================================
-# TAB 1: COMMAND QUEUE & NETWORK MAP
+# TAB 1: PRIORITY QUEUE & NETWORK MAP
 # ===========================================================================
 with tab1:
-    col_map, col_info = st.columns([3, 2])
+    st.markdown("#### Ranked DMA Investigation Queue (All 4 Intelligence Roles Fused)")
+    table_rows = []
+    for item in queue_items:
+        rf = item.get("ranking_factors") or {}
+        ts_meta = item.get("telemetry_timestamps") or {}
+        band = item.get("nrw_loss_band_kl_day", [0, 0])
+        ac = item.get("active_case")
+        feed_str = str(ts_meta.get("feed_status", "live")).upper()
+        if item.get("degraded_mode"):
+            lag = ts_meta.get("staleness_minutes")
+            feed_str = f"{feed_str} ({lag}m lag)" if lag else f"{feed_str} (Degraded)"
 
-    with col_map:
-        st.subheader("DMA Risk Map, Critical Sites & Citizen Clusters")
-        map_data, map_err = _api_request("GET", "/api/v1/map")
+        conf_str = f"{item['confidence_level'].upper()} ({item['confidence_score']:.2f})"
+        if item.get("review_required"):
+            conf_str += " • Review"
+
+        table_rows.append(
+            {
+                "Rank": int(item["rank"]),
+                "DMA ID": item["dma_id"],
+                "Zone Name": item["dma_name"],
+                "Risk Pattern": item["pattern_label"],
+                "Priority": float(item["priority_score"]),
+                "Temporal": float(rf.get("temporal_nrw", 0.0)),
+                "Hydraulic": float(rf.get("hydraulic_stress", 0.0)),
+                "Citizen NLP": float(rf.get("citizen_nlp", 0.0)),
+                "Impact": float(rf.get("impact_ranker", 0.0)),
+                "NRW (kL/d)": f"{band[0]:.0f}–{band[1]:.0f}",
+                "Confidence": conf_str,
+                "Telemetry": feed_str,
+                "Safe Next Step": item["recommended_next_step"],
+                "Case": f"{ac['case_id']} ({ac['status']})" if ac else "None",
+            }
+        )
+
+    st.dataframe(
+        pd.DataFrame(table_rows),
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "Priority": st.column_config.ProgressColumn(
+                "Priority Score",
+                format="%.1f",
+                min_value=0.0,
+                max_value=100.0,
+            ),
+            "Temporal": st.column_config.NumberColumn("R1 Temporal", format="%.1f"),
+            "Hydraulic": st.column_config.NumberColumn("R2 Hydraulic", format="%.1f"),
+            "Citizen NLP": st.column_config.NumberColumn("R3 NLP", format="%.1f"),
+            "Impact": st.column_config.NumberColumn("R4 Impact", format="%.1f"),
+        },
+    )
+
+    # Immediate Metric-Bound Bilingual Alert Spotlight right on Tab 1
+    if queue_items:
+        st.write("")
+        spot_hdr, spot_pick = st.columns([2.6, 1.4])
+        with spot_hdr:
+            st.markdown("#### Metric-Bound Operator Alert (বাংলা & English)")
+        with spot_pick:
+            q_idx = dma_ids.index(st.session_state["inspected_dma"]) if st.session_state["inspected_dma"] in dma_ids else 0
+            spot_dma_id = st.selectbox(
+                "Preview Alert for DMA",
+                dma_ids,
+                index=q_idx,
+                key="tab1_alert_dma_picker",
+                label_visibility="collapsed",
+            )
+            st.session_state["inspected_dma"] = spot_dma_id
+
+        spot_item = next((x for x in queue_items if x["dma_id"] == spot_dma_id), queue_items[0])
+        sp_bn, sp_en = st.columns(2)
+        with sp_bn:
+            st.caption(
+                f"Bangla Alert (বাংলা) — {spot_item['dma_id']} • Confidence: {spot_item['confidence_level'].upper()}"
+            )
+            st.markdown(
+                f'<div class="bangla-card">{html.escape(spot_item["alert_bn"])}</div>',
+                unsafe_allow_html=True,
+            )
+        with sp_en:
+            st.caption(f"English Decision Brief — {spot_item['dma_id']}")
+            st.code(spot_item["explanation_en"], language="text")
+
+    st.write("")
+    c_map, c_crew = st.columns([3, 2])
+    with c_map:
+        st.markdown("#### DMA Network Map, Critical Sites & Citizen Reports")
+        map_data, map_err = api_call("GET", "/api/v1/map")
         if map_err or not map_data:
-            st.warning(f"Map data unavailable: {map_err}")
+            st.warning(f"Map unavailable: {map_err}")
         else:
-            fmap = build_network_folium_map(map_data)
+            fmap = build_light_folium_map(map_data)
             st_folium(fmap, width=None, height=430, returned_objects=[])
             st.caption(
-                "Solid borders = Official `dma_boundaries.geojson` (`DMA-GUL-014`, `DMA-MDP-007`). "
-                "Dashed borders = Approximate centroid zone boundaries or degraded/stale feeds."
+                "Solid polygons = official `dma_boundaries.geojson` (`DMA-GUL-014`, `DMA-MDP-007`). "
+                "Dashed polygons = approximate centroid zones or degraded/stale sensor feeds."
             )
 
-    with col_info:
-        st.subheader("Shift Crew Status (`crews.csv`)")
+    with c_crew:
+        st.markdown("#### Shift Crew Roster (`crews.csv`)")
         crew_rows = []
-        for grp_label, grp_key in [("Available", "available"), ("Busy", "busy"), ("Off Shift", "off_shift")]:
+        for grp_lbl, grp_key in [
+            ("Available", "available"),
+            ("Busy", "busy"),
+            ("Off Shift", "off_shift"),
+        ]:
             for c in crew_avail.get(grp_key, []):
                 crew_rows.append(
                     {
                         "Crew": c["crew_id"],
                         "Name": c["crew_name"],
-                        "Type": c["crew_type"],
-                        "Status": grp_label,
-                        "Base": c.get("base_zone_code") or "-",
-                        "Slots": c.get("max_jobs_per_shift") or 1,
+                        "Specialty": c["crew_type"],
+                        "Status": grp_lbl,
+                        "Zone": c.get("base_zone_code") or "-",
+                        "Slots": int(c.get("max_jobs_per_shift") or 1),
                     }
                 )
         if crew_rows:
-            st.dataframe(pd.DataFrame(crew_rows), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(crew_rows), width="stretch", hide_index=True)
 
         if map_data and map_data.get("ambiguous_reports"):
             st.warning(
-                f"⚠️ {len(map_data['ambiguous_reports'])} citizen report(s) have ambiguous landmarks "
-                "(e.g., generic 'Mirpur') and are flagged for manual location review."
+                f"{len(map_data['ambiguous_reports'])} citizen report(s) mention an ambiguous area "
+                "(such as standalone 'Mirpur') and are flagged for manual location review."
             )
 
-    st.subheader("Ranked Investigation Queue (4 Roles Fused)")
-    table_rows = []
-    for item in queue_items:
-        rf = item.get("ranking_factors", {})
-        ts_meta = item.get("telemetry_timestamps", {})
-        band = item.get("nrw_loss_band_kl_day", [0, 0])
-        active_case = item.get("active_case")
-        case_str = (
-            f"{active_case['case_id']} ({active_case['status']})"
-            if active_case
-            else "No Case"
-        )
-        conf_badge = f"{item['confidence_level'].upper()} ({item['confidence_score']:.2f})"
-        if item.get("review_required"):
-            conf_badge += " • REVIEW"
-        feed_str = str(ts_meta.get("feed_status", "live")).upper()
-        if item.get("degraded_mode"):
-            feed_str += " ⚠️"
-
-        table_rows.append(
-            {
-                "Rank": item["rank"],
-                "DMA ID": item["dma_id"],
-                "Zone Name": item["dma_name"],
-                "Risk Pattern": item["pattern_label"],
-                "Score": item["priority_score"],
-                "Temporal": rf.get("temporal_nrw", 0.0),
-                "Hydraulic": rf.get("hydraulic_stress", 0.0),
-                "Citizen NLP": rf.get("citizen_nlp", 0.0),
-                "Impact": rf.get("impact_ranker", 0.0),
-                "NRW Band (kL/d)": f"{band[0]:.0f}-{band[1]:.0f}",
-                "Confidence": conf_badge,
-                "Telemetry": feed_str,
-                "Safe Next Step": item["recommended_next_step"],
-                "Case Status": case_str,
-            }
-        )
-
-    st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
-
 
 # ===========================================================================
-# TAB 2: EVIDENCE, DISAGREEMENT & BILINGUAL ALERT INSPECTOR
+# TAB 2: DMA EVIDENCE, DISAGREEMENT & BILINGUAL ALERTS
 # ===========================================================================
 with tab2:
-    selected_dma = st.selectbox(
-        "Select DMA to Inspect Evidence, 4-Role Breakdown & Bilingual Alerts",
-        dma_ids,
-        index=0,
-    )
-    dma_detail, dma_err = _api_request("GET", f"/api/v1/dma/{selected_dma}")
+    idx_sel = dma_ids.index(st.session_state["inspected_dma"]) if st.session_state["inspected_dma"] in dma_ids else 0
+    selected_dma = st.selectbox("Select DMA to Inspect Evidence & Alerts", dma_ids, index=idx_sel)
+    st.session_state["inspected_dma"] = selected_dma
+
+    dma_detail, dma_err = api_call("GET", f"/api/v1/dma/{selected_dma}")
     if dma_err or not dma_detail:
         st.error(f"Could not load DMA detail: {dma_err}")
     else:
         fused = dma_detail["fused_decision"]
         ts_meta = fused["telemetry_timestamps"]
 
-        # Header metrics
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Queue Rank", f"#{fused['rank']}", f"Score: {fused['priority_score']}/100")
-        m2.metric(
-            "Confidence",
-            fused["confidence_level"].upper(),
-            f"{fused['confidence_score']:.2f}" + (" (Review Req)" if fused["review_required"] else ""),
-        )
-        m3.metric(
-            "NRW Loss Band",
-            f"{fused['nrw_loss_band_kl_day'][0]:.0f}-{fused['nrw_loss_band_kl_day'][1]:.0f} kL/day",
-            fused["pattern_code"],
-        )
-        m4.metric(
-            "Telemetry Feed",
-            str(ts_meta.get("feed_status", "live")).upper(),
-            f"Lag: {ts_meta.get('staleness_minutes', 0)} min" if ts_meta.get("staleness_minutes") else "Live",
+        # Metric-Bound Bilingual Alerts FIRST so operators see them immediately without scrolling
+        st.markdown("#### Metric-Bound Operator Alerts (বাংলা & English)")
+        al_bn, al_en = st.columns(2)
+        with al_bn:
+            st.caption(
+                f"Bangla Alert (বাংলা) — Confidence: {fused['confidence_level'].upper()} ({fused['confidence_score']:.2f})"
+            )
+            st.markdown(
+                f'<div class="bangla-card">{html.escape(fused["alert_bn"])}</div>',
+                unsafe_allow_html=True,
+            )
+            st.code(fused["alert_bn"], language="text")
+        with al_en:
+            st.caption("English Decision Brief (Bound to Stored Metrics)")
+            st.code(fused["explanation_en"], language="text")
+
+        st.write("")
+        # Clean White 28-Day Time-Series Chart
+        st.plotly_chart(
+            build_light_28d_chart(dma_detail.get("timeseries", []), selected_dma),
+            width="stretch",
         )
 
-        # 28-Day Time Series Plot
-        fig = build_28d_timeseries_chart(dma_detail.get("timeseries", []), selected_dma)
-        st.plotly_chart(fig, use_container_width=True)
+        # 2-Column Role Comparison & Signal Agreement/Timestamps
+        left_diag, right_diag = st.columns([1.8, 2.2])
+        with left_diag:
+            st.markdown("#### 4-Role Score vs. Confidence")
+            st.plotly_chart(build_light_role_bar_chart(fused), width="stretch")
 
-        # 4-Role Breakdown
-        st.subheader("4-Role Intelligence Breakdown")
-        role_outputs = fused.get("role_outputs", {})
-        rc1, rc2, rc3, rc4 = st.columns(4)
+        with right_diag:
+            st.markdown("#### Signal Agreement, Caveats & Timestamps")
+            if fused.get("signal_disagreements"):
+                for dis in fused["signal_disagreements"]:
+                    st.warning(f"**Signal Disagreement:** {dis}")
+            else:
+                st.success("All active intelligence roles agree without contradiction.")
+
+            if fused.get("caveats"):
+                for cav in fused["caveats"]:
+                    st.info(f"**Caveat:** {cav}")
+
+            st.markdown(
+                f"""
+                <div class="white-card" style="font-size:0.84rem;line-height:1.7;">
+                    <strong>Telemetry Timestamp Provenance</strong><br>
+                    • Last Metric Observation: <code>{html.escape(str(ts_meta.get('last_metric_ts') or '-'))}</code><br>
+                    • Sensor Last Live At: <code>{html.escape(str(ts_meta.get('sensor_last_live_at') or '-'))}</code>
+                      (Status: <strong>{html.escape(str(ts_meta.get('feed_status', 'live')).upper())}</strong>)<br>
+                    • Overlay Flags Applied At: <code>{html.escape(str(ts_meta.get('flag_overlay_ts') or 'None'))}</code>
+                      | Lag: <strong>{ts_meta.get('staleness_minutes') or 0} min</strong>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        st.write("")
+        st.markdown("#### Individual Role Evidence")
+        role_outputs = fused.get("role_outputs") or {}
+        r_cols = st.columns(4)
         for col, (r_key, r_title) in zip(
-            [rc1, rc2, rc3, rc4],
+            r_cols,
             [
                 ("temporal_nrw", "1. Temporal & NRW"),
                 ("hydraulic_stress", "2. Hydraulic & WO"),
@@ -533,348 +539,315 @@ with tab2:
                 ("impact_ranker", "4. Impact & Crew"),
             ],
         ):
-            ro = role_outputs.get(r_key, {})
-            with col:
-                st.markdown(f"**{r_title}**")
-                st.caption(f"Status: `{ro.get('status', 'unknown')}` | Pattern: `{ro.get('pattern_hint', '-')}`")
-                st.metric("Role Score", f"{ro.get('score', 0.0):.2f}", f"Conf: {ro.get('confidence', 0.0):.2f}")
-                for ev in ro.get("evidence", []):
-                    st.markdown(f"- {ev}")
-
-        # Signal Disagreements & Telemetry Timestamps
-        c_dis, c_ts = st.columns(2)
-        with c_dis:
-            st.subheader("Signal Agreement / Conflict Matrix")
-            if fused.get("signal_disagreements"):
-                for dis in fused["signal_disagreements"]:
-                    st.warning(f"⚡ Conflict: {dis}")
-            else:
-                st.success("✅ Active intelligence roles are consistent (no major signal conflict).")
-            if fused.get("caveats"):
-                for cav in fused["caveats"]:
-                    st.info(f"ℹ️ Caveat: {cav}")
-
-        with c_ts:
-            st.subheader("Telemetry & Overlay Timestamps")
-            st.json(ts_meta)
-
-        # Alternatives Considered & Human Decision
-        st.subheader("Alternatives Considered & Human Decision Boundary")
-        alt_df = pd.DataFrame(fused.get("alternatives_considered", []))
-        if not alt_df.empty:
-            st.dataframe(alt_df, use_container_width=True, hide_index=True)
-        st.info(f"👤 **Human Decision Required:** {fused['human_decision_needed']}")
-
-        # Bilingual Grounded Alerts
-        st.subheader("Metric-Bound Bilingual Operator Alerts (English & বাংলা)")
-        col_en, col_bn = st.columns(2)
-        with col_en:
-            st.markdown("**English Decision Brief**")
-            st.code(fused["explanation_en"], language="text")
-        with col_bn:
-            st.markdown("**Bangla Alert (বাংলা)**")
-            st.markdown(
-                f'<div class="bangla-box">{fused["alert_bn"]}</div>',
+            ro = role_outputs.get(r_key) or {}
+            bullets = "".join(
+                f"<li style='margin-bottom:0.3rem;'>{html.escape(str(ev))}</li>"
+                for ev in ro.get("evidence", [])
+            ) or "<li>Role disabled / unavailable.</li>"
+            col.markdown(
+                f"""
+                <div class="white-card">
+                    <div style="font-weight:700;color:#0f172a;margin-bottom:0.2rem;">{r_title}</div>
+                    <div style="font-size:0.80rem;color:#64748b;margin-bottom:0.45rem;">
+                        Score: <strong>{ro.get('score', 0.0):.2f}</strong> •
+                        Conf: <strong>{ro.get('confidence', 0.0):.2f}</strong> •
+                        <code>{html.escape(str(ro.get('status', 'ok')))}</code>
+                    </div>
+                    <ul style="padding-left:1.1rem;margin:0;font-size:0.81rem;color:#334155;line-height:1.5;">
+                        {bullets}
+                    </ul>
+                </div>
+                """,
                 unsafe_allow_html=True,
             )
-            st.code(fused["alert_bn"], language="text")
+
+        st.write("")
+        alt_c, hum_c = st.columns([2.3, 1.7])
+        with alt_c:
+            st.markdown("#### Alternatives Considered")
+            alt_df = pd.DataFrame(fused.get("alternatives_considered") or [])
+            if not alt_df.empty:
+                st.dataframe(alt_df, width="stretch", hide_index=True)
+        with hum_c:
+            st.markdown("#### Human Decision Required")
+            st.info(
+                f"**Coordinator Decision:** {fused['human_decision_needed']}\n\n"
+                f"**Safe Next Step:** {fused['recommended_next_step']}"
+            )
 
 
 # ===========================================================================
 # TAB 3: HUMAN-OWNED CASE WORKFLOW & AUDIT TRAIL
 # ===========================================================================
 with tab3:
-    st.subheader("Open Human-Owned Investigation Case")
-    st.caption(
-        "Guardrail: Every case requires an explicit human owner. No autonomous crew dispatch, "
-        "valve shutoff, or billing mutation is permitted."
-    )
+    c_form, c_list = st.columns([1.4, 2.6])
 
-    all_crew_options = ["(Unassigned)"] + [
-        f"{c['crew_id']} — {c['crew_name']} ({c['status']})"
-        for grp in ("available", "busy", "off_shift")
-        for c in crew_avail.get(grp, [])
-    ]
-
-    with st.form("create_case_form"):
-        f1, f2, f3 = st.columns(3)
-        case_dma = f1.selectbox("Target DMA", dma_ids, index=0)
-        case_owner = f2.text_input("Human Owner Name", value=operator_name)
-        case_crew_sel = f3.selectbox("Assign Crew (Optional)", all_crew_options, index=1 if len(all_crew_options) > 1 else 0)
-        case_notes = st.text_area(
-            "Coordinator / Analyst Notes",
-            placeholder="e.g., Assign Night Acoustic Crew 1 (CREW-N1) for verification before excavation.",
+    with c_form:
+        st.markdown("#### Open Human-Owned Case")
+        st.caption(
+            "Every case requires a human owner. No autonomous crew dispatch, valve shutoff, or billing edits."
         )
-        submitted = st.form_submit_button("➕ Create Human-Owned Case", type="primary")
-        if submitted:
-            crew_id_val = None if case_crew_sel.startswith("(") else case_crew_sel.split(" — ")[0].strip()
-            resp_c, err_c = _api_request(
-                "POST",
-                "/api/v1/cases",
-                json_body={
-                    "dma_id": case_dma,
-                    "owner_name": case_owner,
-                    "owner_role": operator_role_code,
-                    "assigned_crew_id": crew_id_val,
-                    "notes": case_notes or None,
-                },
+        crew_opts = ["(Unassigned)"] + [
+            f"{c['crew_id']} — {c['crew_name']} ({c['status']})"
+            for grp in ("available", "busy", "off_shift")
+            for c in crew_avail.get(grp, [])
+        ]
+
+        with st.form("open_case_light_form"):
+            d_idx = dma_ids.index(st.session_state["inspected_dma"]) if st.session_state["inspected_dma"] in dma_ids else 0
+            c_dma = st.selectbox("DMA Zone", dma_ids, index=d_idx)
+            c_owner = st.text_input("Human Owner Name", value=operator_name)
+            c_crew = st.selectbox("Assign Crew", crew_opts, index=1 if len(crew_opts) > 1 else 0)
+            c_notes = st.text_area(
+                "Verification Instructions",
+                placeholder="e.g., Assign CREW-N1 for acoustic check before excavation.",
             )
-            if err_c:
-                st.error(err_c)
-            else:
-                st.success(f"Created case `{resp_c['case']['case_id']}` (status: `{resp_c['case']['status']}`).")
-                st.rerun()
+            if st.form_submit_button("Create Case", type="primary", width="stretch"):
+                crew_id_val = None if c_crew.startswith("(") else c_crew.split(" — ")[0].strip()
+                res_c, err_c = api_call(
+                    "POST",
+                    "/api/v1/cases",
+                    json_body={
+                        "dma_id": c_dma,
+                        "owner_name": c_owner,
+                        "owner_role": operator_role_code,
+                        "assigned_crew_id": crew_id_val,
+                        "notes": c_notes or None,
+                    },
+                )
+                if err_c:
+                    st.error(err_c)
+                else:
+                    st.success(f"Created `{res_c['case']['case_id']}`.")
+                    st.rerun()
 
-    st.divider()
-    st.subheader("Active Cases & Lifecycle Transitions")
-    cases_list = (cases_data or {}).get("cases", [])
-    if not cases_list:
-        st.info("No cases opened yet. Use the form above to open a human-owned case from the ranked queue.")
-    else:
-        for cs in cases_list:
-            cid = cs["case_id"]
-            with st.expander(
-                f"{cid} | {cs['dma_id']} ({cs.get('dma_name', '')}) | "
-                f"Status: {cs['status'].upper()} | Owner: {cs['owner_name']} ({cs['owner_role']}) | "
-                f"Crew: {cs.get('assigned_crew_id') or 'None'}",
-                expanded=True,
-            ):
-                st.markdown(f"**Pattern:** `{cs['pattern_type']}` | **Next Step:** {cs['recommended_next_step']}")
-                if cs.get("is_false_positive"):
-                    st.warning(f"🏷️ Marked False Positive: {cs.get('false_positive_reason') or 'Documented by NRW Analyst'}")
+    with c_list:
+        st.markdown("#### Active Cases & Immutable Audit Trail")
+        if not cases_list:
+            st.info("No cases created yet. Use the form on the left to open and assign a case.")
+        else:
+            for cs in cases_list:
+                cid = cs["case_id"]
+                with st.expander(
+                    f"{cid} • {cs['dma_id']} ({cs.get('dma_name', '')}) | "
+                    f"Status: {cs['status'].upper()} | Owner: {cs['owner_name']} | "
+                    f"Crew: {cs.get('assigned_crew_id') or 'None'}",
+                    expanded=True,
+                ):
+                    st.markdown(
+                        f"**Pattern:** `{cs['pattern_type']}` | "
+                        f"**Linked WO:** `{cs.get('linked_wo_id') or 'None'}` | "
+                        f"**Next Step:** {cs['recommended_next_step']}"
+                    )
+                    if cs.get("is_false_positive"):
+                        st.warning(f"False Positive Logged: {cs.get('false_positive_reason') or 'Yes'}")
 
-                b1, b2, b3, b4, b5 = st.columns(5)
-                for col, next_st, lbl in [
-                    (b1, "acknowledged", "✅ Acknowledge"),
-                    (b2, "in_progress", "🔧 In Progress"),
-                    (b3, "resolved", "✔️ Resolve"),
-                    (b4, "closed", "🔒 Close"),
-                    (b5, "escalated", "🚨 Escalate"),
-                ]:
-                    if col.button(lbl, key=f"btn_{cid}_{next_st}", use_container_width=True):
-                        _, up_err = _api_request(
+                    b1, b2, b3, b4, b5 = st.columns(5)
+                    for col, next_st, lbl in [
+                        (b1, "acknowledged", "Acknowledge"),
+                        (b2, "in_progress", "In Progress"),
+                        (b3, "resolved", "Resolve"),
+                        (b4, "closed", "Close"),
+                        (b5, "escalated", "Escalate"),
+                    ]:
+                        if col.button(lbl, key=f"st_{cid}_{next_st}", width="stretch"):
+                            _, p_err = api_call(
+                                "PATCH",
+                                f"/api/v1/cases/{cid}",
+                                json_body={
+                                    "status": next_st,
+                                    "actor": operator_name,
+                                    "actor_role": operator_role_code,
+                                    "notes": f"Status updated to {next_st}.",
+                                },
+                            )
+                            st.error(p_err) if p_err else st.rerun()
+
+                    fp1, fp2, fp3 = st.columns([1.2, 2.8, 1.0])
+                    fp_val = fp1.checkbox(
+                        "False Positive",
+                        value=bool(cs.get("is_false_positive")),
+                        key=f"fp_c_{cid}",
+                    )
+                    fp_rsn = fp2.text_input(
+                        "False-Positive Reason",
+                        value=cs.get("false_positive_reason") or "",
+                        placeholder="False-positive cause (e.g., billing spike / duplicate rumor)",
+                        label_visibility="collapsed",
+                        key=f"fp_r_{cid}",
+                    )
+                    if fp3.button("Save Note", key=f"fp_s_{cid}", width="stretch"):
+                        _, fp_err = api_call(
                             "PATCH",
                             f"/api/v1/cases/{cid}",
                             json_body={
-                                "status": next_st,
                                 "actor": operator_name,
                                 "actor_role": operator_role_code,
-                                "notes": f"Status transitioned to {next_st} via Command Center.",
+                                "is_false_positive": fp_val,
+                                "false_positive_reason": fp_rsn or None,
                             },
                         )
-                        if up_err:
-                            st.error(up_err)
-                        else:
-                            st.rerun()
+                        st.error(fp_err) if fp_err else st.rerun()
 
-                # NRW Analyst False-Positive Documentation
-                fp_c1, fp_c2, fp_c3 = st.columns([1, 3, 1])
-                fp_flag = fp_c1.checkbox(
-                    "False Positive", value=bool(cs.get("is_false_positive")), key=f"fp_chk_{cid}"
-                )
-                fp_reason = fp_c2.text_input(
-                    "False-Positive Reason (e.g., billing batch / viral rumor)",
-                    value=cs.get("false_positive_reason") or "",
-                    key=f"fp_rsn_{cid}",
-                )
-                if fp_c3.button("Save Note", key=f"fp_save_{cid}", use_container_width=True):
-                    _, fp_err = _api_request(
-                        "PATCH",
-                        f"/api/v1/cases/{cid}",
-                        json_body={
-                            "actor": operator_name,
-                            "actor_role": operator_role_code,
-                            "is_false_positive": fp_flag,
-                            "false_positive_reason": fp_reason or None,
-                        },
-                    )
-                    if fp_err:
-                        st.error(fp_err)
-                    else:
-                        st.rerun()
-
-                # Audit Trail + Export
-                audit_data, audit_err = _api_request("GET", f"/api/v1/cases/{cid}/audit")
-                if audit_err:
-                    st.warning(audit_err)
-                elif audit_data:
-                    trail = audit_data.get("audit_trail", [])
-                    if trail:
+                    audit_data, _ = api_call("GET", f"/api/v1/cases/{cid}/audit")
+                    if audit_data and audit_data.get("audit_trail"):
                         audit_df = pd.DataFrame(
                             [
                                 {
-                                    "Audit ID": a["audit_id"],
+                                    "ID": a["audit_id"],
                                     "Timestamp": a["ts"],
                                     "Actor": f"{a['actor']} ({a['actor_role']})",
                                     "Action": a["action_type"],
                                     "From": a.get("from_status") or "-",
                                     "To": a["to_status"],
-                                    "Details": json.dumps(a.get("details", {}), ensure_ascii=False),
                                 }
-                                for a in trail
+                                for a in audit_data["audit_trail"]
                             ]
                         )
-                        st.dataframe(audit_df, use_container_width=True, hide_index=True)
-                        dl1, dl2 = st.columns(2)
-                        dl1.download_button(
-                            "⬇️ Download Audit JSON",
+                        st.dataframe(audit_df, width="stretch", hide_index=True)
+                        d1, d2 = st.columns(2)
+                        d1.download_button(
+                            "Download Audit JSON",
                             data=json.dumps(audit_data, indent=2, ensure_ascii=False),
                             file_name=f"{cid}_audit.json",
                             mime="application/json",
-                            key=f"dl_json_{cid}",
+                            key=f"dj_{cid}",
+                            width="stretch",
                         )
-                        dl2.download_button(
-                            "⬇️ Download Audit CSV",
+                        d2.download_button(
+                            "Download Audit CSV",
                             data=audit_df.to_csv(index=False),
                             file_name=f"{cid}_audit.csv",
                             mime="text/csv",
-                            key=f"dl_csv_{cid}",
+                            key=f"dc_{cid}",
+                            width="stretch",
                         )
 
 
 # ===========================================================================
-# TAB 4: SCENARIO REPLAY, RESILIENCE LAB & OBSERVABILITY
+# TAB 4: ALL SCENARIOS (A–E), RESILIENCE LAB & SYSTEM LOGS
 # ===========================================================================
 with tab4:
-    st.subheader("Scenario Replay Control Deck")
-    reset_first_opt = st.checkbox(
-        "Reset to clean baseline snapshot before replaying selected scenario",
-        value=True,
-    )
+    st.markdown("#### All Data_Pack Scenarios & Validation Replays")
+    reset_opt = st.checkbox("Reset to clean baseline before replaying scenario", value=True)
 
-    sc_r1 = st.columns(4)
-    if sc_r1[0].button("🔄 Reset to Baseline", use_container_width=True):
-        _, err = _api_request("POST", "/api/v1/scenarios/reset")
-        st.error(err) if err else st.rerun()
+    r1 = st.columns(4)
+    if r1[0].button("Reset to Clean Baseline", width="stretch"):
+        trigger_scenario("baseline")
+    if r1[1].button("Scenario A: Billing Spike", width="stretch"):
+        trigger_scenario("A", reset_first=reset_opt)
+    if r1[2].button("Scenario B: Report Flood", type="primary", width="stretch"):
+        trigger_scenario("B", reset_first=reset_opt)
+    if r1[3].button("Scenario C: Stale Feeds", type="primary", width="stretch"):
+        trigger_scenario("C", reset_first=reset_opt)
 
-    if sc_r1[1].button("📢 Replay Scenario B (Report Flood)", type="primary", use_container_width=True):
-        _, err = _api_request("POST", "/api/v1/scenarios/B/replay", params={"reset_first": reset_first_opt})
-        st.error(err) if err else st.rerun()
-
-    if sc_r1[2].button("📡 Replay Scenario C (Stale Pressure)", type="primary", use_container_width=True):
-        _, err = _api_request("POST", "/api/v1/scenarios/C/replay", params={"reset_first": reset_first_opt})
-        st.error(err) if err else st.rerun()
-
-    if sc_r1[3].button("🔥 Replay B + C Combined", use_container_width=True):
-        _, err = _api_request("POST", "/api/v1/scenarios/B+C/replay", params={"reset_first": True})
-        st.error(err) if err else st.rerun()
-
-    sc_r2 = st.columns(4)
-    if sc_r2[0].button("🧾 Scenario A (Billing Spike)", use_container_width=True):
-        _, err = _api_request("POST", "/api/v1/scenarios/A/replay", params={"reset_first": reset_first_opt})
-        st.error(err) if err else st.rerun()
-
-    if sc_r2[1].button("🌡️ Scenario D (Heat + Leak)", use_container_width=True):
-        _, err = _api_request("POST", "/api/v1/scenarios/D/replay", params={"reset_first": reset_first_opt})
-        st.error(err) if err else st.rerun()
-
-    if sc_r2[2].button("✅ Scenario E (WO Closure)", use_container_width=True):
-        _, err = _api_request("POST", "/api/v1/scenarios/E/replay", params={"reset_first": reset_first_opt})
-        st.error(err) if err else st.rerun()
-
-    if sc_r2[3].button("🛡️ Test invalid_ingest.csv", use_container_width=True):
-        inv_res, err = _api_request("POST", "/api/v1/ingest/test-invalid")
-        if err:
-            st.error(err)
+    r2 = st.columns(4)
+    if r2[0].button("Scenario B + C Combined", width="stretch"):
+        trigger_scenario("B+C", reset_first=True)
+    if r2[1].button("Scenario D: Heat + Leak", width="stretch"):
+        trigger_scenario("D", reset_first=reset_opt)
+    if r2[2].button("Scenario E: WO Closure", width="stretch"):
+        trigger_scenario("E", reset_first=reset_opt)
+    if r2[3].button("Run invalid_ingest.csv (6 Rows)", width="stretch"):
+        inv_r, inv_e = api_call("POST", "/api/v1/ingest/test-invalid")
+        if inv_e:
+            st.error(inv_e)
         else:
-            st.success(
-                f"Rejected {inv_res['rejected_rows']}/{inv_res['total_rows']} invalid rows "
-                f"(accepted={inv_res['accepted_rows']}) — logged to `ingest_rejections`."
-            )
+            st.success(f"Rejected {inv_r['rejected_rows']}/{inv_r['total_rows']} invalid rows.")
             st.rerun()
 
     st.divider()
-    st.subheader("Resilience Fault-Injection Lab")
-    cur_res_cfg = health_data.get("resilience_config", {})
-    cur_disabled = set(cur_res_cfg.get("disabled_roles", []))
+    res_col, health_col = st.columns(2)
+    with res_col:
+        st.markdown("#### Resilience Fault-Injection Controls")
+        cur_cfg = health_data.get("resilience_config") or {}
+        cur_dis = set(cur_cfg.get("disabled_roles") or [])
 
-    with st.form("resilience_form"):
-        rc_a, rc_b, rc_c = st.columns(3)
-        dis_temp = rc_a.checkbox("Disable Role 1 (`temporal_nrw`)", value="temporal_nrw" in cur_disabled)
-        dis_hyd = rc_a.checkbox("Disable Role 2 (`hydraulic_stress`)", value="hydraulic_stress" in cur_disabled)
-        dis_nlp = rc_b.checkbox("Disable Role 3 (`citizen_nlp`)", value="citizen_nlp" in cur_disabled)
-        dis_rank = rc_b.checkbox("Disable Role 4 (`impact_ranker`)", value="impact_ranker" in cur_disabled)
-        fb_ranker = rc_c.checkbox(
-            "Force Deterministic Fallback Ranker",
-            value=bool(cur_res_cfg.get("force_fallback_ranker", False)),
-        )
-        ro_db = rc_c.checkbox(
-            "Simulate DB Read-Only Snapshot Mode",
-            value=bool(cur_res_cfg.get("simulate_db_readonly", False)),
-        )
-        if st.form_submit_button("Apply Fault-Injection Config"):
-            new_disabled = [
-                name
-                for name, flag in [
-                    ("temporal_nrw", dis_temp),
-                    ("hydraulic_stress", dis_hyd),
-                    ("citizen_nlp", dis_nlp),
-                    ("impact_ranker", dis_rank),
-                ]
-                if flag
-            ]
-            _, r_err = _api_request(
-                "POST",
-                "/api/v1/resilience/config",
-                json_body={
-                    "disabled_roles": new_disabled,
-                    "force_fallback_ranker": fb_ranker,
-                    "simulate_db_readonly": ro_db,
-                },
+        with st.form("light_resilience_form"):
+            c1, c2 = st.columns(2)
+            d_r1 = c1.checkbox("Disable Role 1 (`temporal_nrw`)", value="temporal_nrw" in cur_dis)
+            d_r2 = c1.checkbox("Disable Role 2 (`hydraulic_stress`)", value="hydraulic_stress" in cur_dis)
+            d_r3 = c2.checkbox("Disable Role 3 (`citizen_nlp`)", value="citizen_nlp" in cur_dis)
+            d_r4 = c2.checkbox("Disable Role 4 (`impact_ranker`)", value="impact_ranker" in cur_dis)
+            d_fb = st.checkbox(
+                "Force Deterministic Fallback Heuristic Ranker",
+                value=bool(cur_cfg.get("force_fallback_ranker", False)),
             )
-            st.error(r_err) if r_err else st.rerun()
+            d_ro = st.checkbox(
+                "Simulate DB Read-Only Cached Snapshot Mode",
+                value=bool(cur_cfg.get("simulate_db_readonly", False)),
+            )
+            if st.form_submit_button("Apply Resilience Settings", width="stretch"):
+                dis_list = [
+                    k
+                    for k, flg in [
+                        ("temporal_nrw", d_r1),
+                        ("hydraulic_stress", d_r2),
+                        ("citizen_nlp", d_r3),
+                        ("impact_ranker", d_r4),
+                    ]
+                    if flg
+                ]
+                _, e_cfg = api_call(
+                    "POST",
+                    "/api/v1/resilience/config",
+                    json_body={
+                        "disabled_roles": dis_list,
+                        "force_fallback_ranker": d_fb,
+                        "simulate_db_readonly": d_ro,
+                    },
+                )
+                st.error(e_cfg) if e_cfg else st.rerun()
+
+    with health_col:
+        st.markdown("#### System Health & Prometheus Metrics")
+        st.json(health_data)
+        with st.expander("View Raw Prometheus `/metrics`"):
+            prom_txt, _ = api_call("GET", "/metrics", expect_text=True)
+            st.code(prom_txt or "", language="text")
 
     st.divider()
-    st.subheader("Observability Console (`/api/v1/health`, `/api/v1/logs`, `/metrics`)")
-    obs_c1, obs_c2 = st.columns(2)
-    with obs_c1:
-        st.markdown("**Live Component Health (`/api/v1/health`)**")
-        st.json(health_data)
-    with obs_c2:
-        st.markdown("**Prometheus Metrics (`/metrics`)**")
-        prom_text, prom_err = _api_request("GET", "/metrics", expect_text=True)
-        st.code(prom_text or prom_err or "No metrics", language="text")
-
-    logs_data, logs_err = _api_request("GET", "/api/v1/logs", params={"limit": 30})
+    logs_data, _ = api_call("GET", "/api/v1/logs", params={"limit": 25})
     if logs_data:
-        st.markdown("**Logged Ingest Rejections (`ingest_rejections`)**")
-        rejs = logs_data.get("ingest_rejections", [])
-        if rejs:
-            st.dataframe(
-                pd.DataFrame(
-                    [
-                        {
-                            "ID": r["rejection_id"],
-                            "File": r["source_file"],
-                            "Line": r["row_number"],
-                            "Error Code": r["error_code"],
-                            "Message": r["error_message"],
-                        }
-                        for r in rejs
-                    ]
-                ),
-                use_container_width=True,
-                hide_index=True,
-            )
-        else:
-            st.info("No rejected rows logged yet. Click 'Test invalid_ingest.csv' above to test rejection logging.")
+        l_col1, l_col2 = st.columns(2)
+        with l_col1:
+            st.markdown("#### Logged Ingest Rejections (`invalid_ingest.csv`)")
+            rejs = logs_data.get("ingest_rejections") or []
+            if rejs:
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Line": r["row_number"],
+                                "File": r["source_file"],
+                                "Error Code": r["error_code"],
+                                "Reason": r["error_message"],
+                            }
+                            for r in rejs
+                        ]
+                    ),
+                    width="stretch",
+                    hide_index=True,
+                )
+            else:
+                st.info("No rejected rows yet. Click 'Run invalid_ingest.csv' to test.")
 
-        st.markdown("**Recent Structured System Events**")
-        evs = logs_data.get("system_events", [])
-        if evs:
-            st.dataframe(
-                pd.DataFrame(
-                    [
-                        {
-                            "TS": e["ts"],
-                            "Level": e["level"],
-                            "Component": e["component"],
-                            "Event": e["event_type"],
-                            "Message": e["message"],
-                        }
-                        for e in evs[:15]
-                    ]
-                ),
-                use_container_width=True,
-                hide_index=True,
-            )
+        with l_col2:
+            st.markdown("#### Recent Structured System Events")
+            evs = logs_data.get("system_events") or []
+            if evs:
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Timestamp": e["ts"],
+                                "Level": e["level"],
+                                "Component": e["component"],
+                                "Message": e["message"],
+                            }
+                            for e in evs[:12]
+                        ]
+                    ),
+                    width="stretch",
+                    hide_index=True,
+                )

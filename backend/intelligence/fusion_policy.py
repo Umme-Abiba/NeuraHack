@@ -109,8 +109,8 @@ def _build_bangla_alert(
 
     if raw_reports_6h > 0:
         parts.append(
-            f"{dma_name} ({dma_id}) এলাকায় গত ৬ ঘণ্টায় পানির চাপ/সরবরাহ নিয়ে "
-            f"{to_bn_digits(raw_reports_6h)}টি অভিযোগ এসেছে (যাচাইকৃত স্বতন্ত্র ক্লাস্টার {to_bn_digits(uniq_clusters_6h)}টি)।"
+            f"{dma_name} ({dma_id}) এলাকায় গত ৬ ঘণ্টায় পানির চাপ কম থাকার "
+            f"{to_bn_digits(raw_reports_6h)}টি অভিযোগ এসেছে (ডুপ্লিকেট বাদে স্বতন্ত্র ক্লাস্টার {to_bn_digits(uniq_clusters_6h)}টি)।"
         )
 
     if pattern_code == "billing_batch_artifact":
@@ -120,18 +120,18 @@ def _build_bangla_alert(
         )
     elif pattern_code == "report_surge_uncorroborated":
         parts.append(
-            f"তবে {dma_id}-এর ফ্লো ও চাপের মিটার রিডিং স্বাভাবিক রয়েছে (রাতের প্রবাহ {to_bn_digits(f'{night_pct:+.1f}')}%)—"
+            f"তবে {dma_id} এলাকায় রাতে পানির প্রবাহ স্বাভাবিক রয়েছে ({to_bn_digits(f'{night_pct:+.1f}')}%)—"
             "অভিযোগের সংখ্যা ও মিটার তথ্যের মধ্যে অসামঞ্জস্য দেখা যাচ্ছে।"
         )
     elif night_pct >= 8.0:
         low_b, high_b = int(round(nrw_band[0])), int(round(nrw_band[1]))
         parts.append(
-            f"{dma_id} এলাকায় রাতে সর্বনিম্ন পানির প্রবাহ ২৮ দিনের স্বাভাবিক মাত্রার চেয়ে "
+            f"{dma_id} এলাকায় রাতে পানির প্রবাহ স্বাভাবিকের চেয়ে "
             f"{to_bn_digits(int(round(abs(night_pct))))}% বেশি (সম্ভাব্য অপচয় {to_bn_digits(low_b)}-{to_bn_digits(high_b)} kL/দিন)।"
         )
     else:
         parts.append(
-            f"{dma_id} ({dma_name}) এলাকায় বর্তমান রাতের প্রবাহ স্বাভাবিক সীমার কাছাকাছি ({to_bn_digits(f'{night_pct:+.1f}')}%)।"
+            f"{dma_id} ({dma_name}) এলাকায় রাতে পানির প্রবাহ স্বাভাবিক সীমার কাছাকাছি ({to_bn_digits(f'{night_pct:+.1f}')}%)।"
         )
 
     if nearest_site is not None and pattern_code not in ("billing_batch_artifact", "routine_monitoring"):
@@ -142,7 +142,7 @@ def _build_bangla_alert(
     if feed_status == "offline":
         lag_bn = to_bn_digits(staleness_min) if staleness_min is not None else "অনেক"
         parts.append(
-            f"সতর্কতা: পানির চাপ মাপার সেন্সর বর্তমানে অফলাইন ({lag_bn} মিনিট ধরে কোনো লাইভ তথ্য নেই)।"
+            f"পানির চাপ মাপার সেন্সর বর্তমানে অফলাইন ({lag_bn} মিনিট ধরে তথ্য আসেনি)।"
         )
     elif feed_status == "stale" or (staleness_min is not None and staleness_min > 30 and feed_status != "live"):
         lag_bn = to_bn_digits(staleness_min or 45)
@@ -154,20 +154,20 @@ def _build_bangla_alert(
 
     if pattern_code == "report_surge_uncorroborated":
         parts.append(
-            "পরবর্তী নিরাপদ পদক্ষেপ: খনন বা অ্যাকোস্টিক দল পাঠানোর আগে দ্রুত মাঠ পর্যায়ে পানির চাপ ও অভিযোগকারীদের তথ্য যাচাই করুন।"
+            "পরবর্তী নিরাপদ পদক্ষেপ হলো খনন বা অ্যাকোস্টিক দল পাঠানোর আগে দ্রুত মাঠ পর্যায়ে পানির চাপ ও অভিযোগকারীদের তথ্য যাচাই করা।"
         )
     elif pattern_code == "billing_batch_artifact":
         parts.append(
-            "পরবর্তী নিরাপদ পদক্ষেপ: মাঠের লিক দলের পরিবর্তে দিনের শিফটে মিটার ও বিলিং অডিট দলের মাধ্যমে তথ্য সমন্বয় করুন।"
+            "পরবর্তী নিরাপদ পদক্ষেপ হলো মাঠের লিক দলের পরিবর্তে দিনের শিফটে মিটার ও বিলিং অডিট দলের মাধ্যমে তথ্য যাচাই করা।"
         )
     elif pattern_code in ("corroborated_physical_leak", "multi_cause_leak_and_demand"):
         crew_txt = f" ({crew_id})" if crew_id else ""
         parts.append(
-            f"পরবর্তী নিরাপদ পদক্ষেপ হলো খননের আগে শব্দ শনাক্তকারী যন্ত্র (acoustic survey) দিয়ে সম্ভাব্য লিক যাচাই করতে মাঠে দল{crew_txt} পাঠানো।"
+            f"পরবর্তী নিরাপদ পদক্ষেপ হলো শব্দ শনাক্তকারী যন্ত্র দিয়ে পাইপে লিক আছে কি না যাচাই করতে মাঠে দল{crew_txt} পাঠানো।"
         )
     else:
         parts.append(
-            "পরবর্তী নিরাপদ পদক্ষেপ: মানব সমন্বয়কারীর পর্যবেক্ষণে রাখা এবং বকেয়া কার্যাদেশের SLA তদারকি করা।"
+            "পরবর্তী নিরাপদ পদক্ষেপ হলো মানব সমন্বয়কারীর পর্যবেক্ষণে রাখা এবং বকেয়া কার্যাদেশের SLA তদারকি করা।"
         )
 
     return sanitize_safe_language(" ".join(parts))
