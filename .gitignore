@@ -1,0 +1,22 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# SQLite runtime databases & WAL/SHM journals
+data/*.db*
+
+# macOS metadata
+.DS_Store
+**/.DS_Store
+
+# Local environment secrets
+.env
